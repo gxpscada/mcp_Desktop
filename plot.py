@@ -4,6 +4,7 @@ import csv
 import json
 import tempfile
 from collections import deque
+from array import array
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -32,9 +33,14 @@ class TemperaturePlot(ttk.Frame):
         self.points = deque(maxlen=2000)
         # Полная история на диске: лимит графика не обрезает CSV.
         self.history = tempfile.TemporaryFile(mode='w+t', encoding='utf-8')
+        self.history_offsets = array('Q')
+        self.view_start = None  # None — следовать за новыми измерениями.
         self.bind('<Destroy>', self._close_history, add='+')
         self.origin = None
         self.pending_break = False
+        self.time_offset = 0.0
+        self.last_timestamp = None
+        self.sample_interval = 0.1
         self.dirty = True
         self.selected = []
         self.names = []
@@ -54,26 +60,72 @@ class TemperaturePlot(ttk.Frame):
         limit_entry.pack(side='left')
         limit_entry.bind('<Return>', lambda _: self.apply_limit_dialog())
         ttk.Button(bar, text='Применить', command=self.apply_limit_dialog).pack(side='left', padx=4)
+        ttk.Button(bar, text='К текущим', command=self.show_latest).pack(side='left')
         ttk.Button(bar, text='Очистить', command=self.clear).pack(side='right')
         ttk.Button(bar, text='Экспорт CSV', command=self.export_dialog).pack(side='right')
-        ttk.Label(self, text='Время приёма на ПК, с • пропуски — разрывы • CSV содержит всю историю').pack(anchor='w')
+        ttk.Label(self, text='Время, с, без пауз между запусками • ошибки — разрывы • CSV содержит всю историю').pack(anchor='w')
         self.canvas = tk.Canvas(self, background='white', highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
+        self.history_scroll = ttk.Scrollbar(self, orient='horizontal', command=self.scroll_history)
+        self.history_scroll.pack(side='bottom', fill='x', before=self.canvas)
+        self.history_scroll.set(0, 1)
         self.canvas.bind('<Configure>', lambda _: self.redraw())
 
     def clear(self):
         self.points.clear()
         self.history.seek(0)
         self.history.truncate()
+        self.history_offsets = array('Q')
+        self.view_start = None
+        self.history_scroll.set(0, 1)
         self.origin = None
         self.pending_break = False
+        self.time_offset = 0.0
+        self.last_timestamp = None
+        self.sample_interval = 0.1
         self.names.clear()
         self.selected.clear()
         for child in self.series_bar.winfo_children(): child.destroy()
         self.redraw()
 
     def resume(self):
-        self.pending_break = bool(self.points)
+        self.pending_break = bool(self.history_offsets)
+
+    def update_scrollbar(self):
+        total = len(self.history_offsets)
+        start = max(0, total-self.points.maxlen) if self.view_start is None else self.view_start
+        self.history_scroll.set(start/total if total else 0,
+                                min(1, (start+len(self.points))/total) if total else 1)
+
+    def load_window(self, start, limit=None):
+        limit = limit or self.points.maxlen
+        total = len(self.history_offsets)
+        start = max(0, min(start, max(0, total-limit)))
+        window = deque(maxlen=limit)
+        try:
+            if total:
+                self.history.seek(self.history_offsets[start])
+                for _ in range(min(limit, total-start)):
+                    timestamp, values = json.loads(self.history.readline())[:2]
+                    window.append((timestamp, [values.get(name) for name in self.names]))
+        finally:
+            self.history.seek(0, 2)
+        self.points = window
+        self.view_start = None if start+limit >= total else start
+        self.update_scrollbar()
+        self.redraw()
+
+    def scroll_history(self, action, value, units=None):
+        total = len(self.history_offsets)
+        start = max(0, total-self.points.maxlen) if self.view_start is None else self.view_start
+        if action == 'moveto':
+            start = round(float(value)*total)
+        elif action == 'scroll':
+            start += int(value)*(max(1, self.points.maxlen*9//10) if units == 'pages' else 1)
+        self.load_window(start)
+
+    def show_latest(self):
+        self.load_window(max(0, len(self.history_offsets)-self.points.maxlen))
 
     def apply_limit_dialog(self):
         try:
@@ -90,21 +142,9 @@ class TemperaturePlot(ttk.Frame):
             raise ValueError('Количество отсчётов: от 10 до 10000')
         if limit == self.points.maxlen:
             return
-        # Восстанавливаем и старые точки при увеличении окна, не изменяя CSV-историю.
-        tail = deque(maxlen=limit)
-        self.history.seek(0)
-        try:
-            for line in self.history:
-                record = json.loads(line)
-                timestamp, values = record[:2]
-                if len(record) > 2 and record[2]:
-                    tail.append((timestamp, [None]*len(self.names)))
-                tail.append((timestamp, [values.get(name) for name in self.names]))
-        finally:
-            self.history.seek(0, 2)
-        self.points = tail
+        start = max(0, len(self.history_offsets)-limit) if self.view_start is None else self.view_start
         self.point_limit.set(str(limit))
-        self.redraw()
+        self.load_window(start, limit)
 
     def _close_history(self, event):
         if event.widget is self:
@@ -144,7 +184,7 @@ class TemperaturePlot(ttk.Frame):
             return
         try:
             count = self.export_csv(path)
-            messagebox.showinfo('Экспорт CSV', f'Сохранено строк: {count}\nВремя — секунды от первой точки.\n{path}', parent=self)
+            messagebox.showinfo('Экспорт CSV', f'Сохранено строк: {count}\nВремя — секунды от первой точки без пауз между запусками.\n{path}', parent=self)
         except (OSError, ValueError) as exc:
             messagebox.showerror('Экспорт CSV', str(exc), parent=self)
 
@@ -177,14 +217,23 @@ class TemperaturePlot(ttk.Frame):
         for name in self.names:
             value = values.get(name)
             row.append(value if isinstance(value, (int, float)) and math.isfinite(value) else None)
-        gap = self.pending_break
-        if self.pending_break:
-            self.points.append((timestamp-self.origin, [None]*len(self.names)))
-            self.pending_break = False
-        self.points.append((timestamp-self.origin, row))
-        self.history.write(json.dumps([timestamp-self.origin, dict(zip(self.names, row)), gap],
+        if self.last_timestamp is not None:
+            if self.pending_break:
+                # Возобновление — следующий отсчёт с прежним шагом, без времени паузы.
+                self.time_offset += timestamp-self.last_timestamp-self.sample_interval
+            elif timestamp > self.last_timestamp:
+                self.sample_interval = timestamp-self.last_timestamp
+        self.pending_break = False
+        self.last_timestamp = timestamp
+        elapsed = timestamp-self.origin-self.time_offset
+        if self.view_start is None:
+            self.points.append((elapsed, row))
+        self.history_offsets.append(self.history.tell())
+        self.history.write(json.dumps([elapsed, dict(zip(self.names, row))],
                                       ensure_ascii=False, allow_nan=False)+'\n')
-        self.dirty = True
+        self.update_scrollbar()
+        if self.view_start is None:
+            self.dirty = True
 
     def redraw(self):
         self.dirty = False

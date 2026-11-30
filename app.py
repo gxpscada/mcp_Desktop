@@ -133,7 +133,7 @@ class App(tk.Tk):
         ttk.Checkbutton(options, text='Калибровка', variable=self.calibration).pack(side='left', padx=12)
         table = ttk.Frame(config)
         table.pack(fill='x', pady=10)
-        for col, label in enumerate(['Канал', 'Rref ×10, Ом', 'b, отсчёты АЦП', 'k ×1000 (1000 = 1,000)']):
+        for col, label in enumerate(['Канал', 'Rref ×10, Ом', 'b, единицы Q1', 'k ×1000 (1000 = 1,000)']):
             ttk.Label(table, text=label).grid(row=0, column=col, sticky='w', padx=10, pady=3)
         self.channels = []
         for i in range(8):
@@ -146,22 +146,21 @@ class App(tk.Tk):
         ttk.Label(config, text='Фильтры общие. b применяется к АЦП до CVD; k — к температуре. Число каналов ограничено сборкой платы.').pack(anchor='w')
         calibration_box = ttk.LabelFrame(calculation_content, text='Расчёт калибровки по эталонным точкам', padding=8)
         calibration_box.pack(fill='x', pady=10)
-        ttk.Label(calibration_box, text='Температуры вводите при b = 0, k = 1 (k ×1000 = 1000). Для ввода АЦП Q1 без деления на 2 включите флажок канала.').pack(anchor='w')
+        ttk.Label(calibration_box, text='Температуры вводите при b = 0, k = 1 (k ×1000 = 1000). АЦП вводите только в формате Q1, без деления на 2.').pack(anchor='w')
         ttk.Label(calibration_box, text='Одна точка: только b, текущий k сохраняется. Две или три разные точки: b и k. АЦП имеет приоритет перед температурой.').pack(anchor='w')
-        ttk.Label(calibration_box, text='R0 должен совпадать с прошивкой. Переключение Q1 меняет трактовку введённых чисел, а не сами числа.').pack(anchor='w')
+        ttk.Label(calibration_box, text='R0 должен совпадать с прошивкой. Поправка b задаётся в Q1: 1 = половина исходного отсчёта.').pack(anchor='w')
         calibration_table = ttk.Frame(calibration_box)
         calibration_table.pack(fill='x', pady=6)
         fields = [('r0', 'Тип датчика / R0, Ом', '1000'),
                   ('reference', 'Произвольный эталон, °C', ''),
-                  ('adc_zero', 'АЦП при эталоне 0 °C', ''),
-                  ('adc_fixed', 'АЦП при эталоне 29,76(Ga) °C', ''),
-                  ('adc_custom', 'АЦП при произвольном эталоне', ''),
+                  ('adc_zero', 'АЦП Q1 при эталоне 0 °C', ''),
+                  ('adc_fixed', 'АЦП Q1 при эталоне 29,76(Ga) °C', ''),
+                  ('adc_custom', 'АЦП Q1 при произвольном эталоне', ''),
                   ('temp_zero', 'Температура при эталоне 0 °C', ''),
                   ('temp_fixed', 'Температура при эталоне 29,76(Ga) °C', ''),
                   ('temp_custom', 'Температура при произвольном эталоне', '')]
         for row_index, (_, label, _) in enumerate(fields, 1):
             ttk.Label(calibration_table, text=label).grid(row=row_index, column=0, sticky='w', pady=2)
-        ttk.Label(calibration_table, text='АЦП в формате Q1 (все точки)').grid(row=len(fields)+1, column=0, sticky='w')
         self.calibration_inputs = []
         for i in range(8):
             ttk.Label(calibration_table, text=f'T{i}').grid(row=0, column=i+1)
@@ -174,11 +173,9 @@ class App(tk.Tk):
                 else:
                     widget = ttk.Entry(calibration_table, textvariable=variable, width=9)
                 widget.grid(row=row_index, column=i+1, padx=2, pady=2, sticky='ew')
-            variables['adc_q1'] = tk.BooleanVar(value=False)
-            ttk.Checkbutton(calibration_table, variable=variables['adc_q1']).grid(row=len(fields)+1, column=i+1)
             self.calibration_inputs.append(variables)
             ttk.Button(calibration_table, text='Расчёт', command=lambda channel=i: self.guard(
-                lambda: self.calculate_channel(channel))).grid(row=len(fields)+2, column=i+1, padx=2, pady=5)
+                lambda: self.calculate_channel(channel))).grid(row=len(fields)+1, column=i+1, padx=2, pady=5)
         self.calculation_status = tk.StringVar(value='Результат подставляется в b и k ×1000 на вкладке «Сеанс и калибровка». Отправка — кнопкой «Отправить конфигурацию» на той же вкладке.')
         ttk.Label(calibration_box, textvariable=self.calculation_status, wraplength=900).pack(anchor='w')
         ttk.Label(config, text='Дополнительные поля сеанса (JSON; сохраняются на ПК)').pack(anchor='w', pady=(12, 4))
@@ -685,7 +682,7 @@ class App(tk.Tk):
                  'Выбраны: '+', '.join(f'T{i}' for i in range(8) if mask & (1 << i)),
                  f"Медиана: {f['median_enabled']}, окно {f['median_window']}; среднее: {f['average_enabled']}, окно {f['average_window']}",
                  f"Калибровка: {actual['calibration_enabled']}",
-                 'Канал      Rref ×10       b (АЦП)       k ×1000']
+                 'Канал      Rref ×10       b (Q1)       k ×1000']
         for i, row in enumerate(actual['channels']):
             lines.append(f"T{i}:       {row['rref_x10']}          {row['b']}          {row['k_x1000']}")
         lines.extend(['', 'Сохранить эти данные во Flash?'])

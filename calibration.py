@@ -31,7 +31,7 @@ def calculate(inputs, rref_x10, current_k_x1000=1000):
     rref = number(rref_x10)/10
     if r0 not in (100, 1000) or not 0 < rref <= 6553.5:
         raise ValueError('Проверьте тип датчика и Rref ×10')
-    scale = 32768*r0/rref
+    scale = 65536*r0/rref
     points = []
     for suffix, reference in [('zero', 0.), ('fixed', 29.76), ('custom', None)]:
         adc, measured = inputs.get('adc_'+suffix, '').strip(), inputs.get('temp_'+suffix, '').strip()
@@ -41,10 +41,8 @@ def calculate(inputs, rref_x10, current_k_x1000=1000):
             reference = number(inputs.get('reference', ''))
         ratio(reference)
         raw = number(adc) if adc else scale*ratio(number(measured))
-        if adc and inputs.get('adc_q1', False):
-            raw /= 2
-        if not 0 <= raw <= 32767:
-            raise ValueError('АЦП: 0…32767; в режиме Q1: 0…65534')
+        if not 0 <= raw <= 65534:
+            raise ValueError('АЦП Q1: 0…65534')
         points.append((reference, raw))
     if not points:
         raise ValueError('Заполните хотя бы одну точку эталона (АЦП или температуру)')
@@ -57,14 +55,14 @@ def calculate(inputs, rref_x10, current_k_x1000=1000):
         k1000 = int(k1000)
         ref, raw = points[0]
         b = round(scale*ratio(ref/(k1000/1000))-raw)
-        if not -32768 <= b <= 32767 or not 0 <= raw+b <= 32767:
+        if not -32768 <= b <= 32767 or not 0 <= raw+b <= 65534:
             raise ValueError('Поправка b выходит за допустимый диапазон')
         error = temperature((raw+b)/scale)*(k1000/1000)-ref
         return dict(b=b, k_x1000=k1000, max_error=abs(error), points=1)
     points.sort()
     if any(b[1] <= a[1] for a, b in zip(points, points[1:])):
         raise ValueError('При росте температуры эталона показания должны увеличиваться')
-    # Перебор именно представимых k×100; b округляется до целого отсчёта.
+    # Перебор именно представимых k×1000; b округляется до целой единицы Q1.
     # При наличии ледяной точки сохраняем её как опору для смещения.
     zero = next((raw for ref, raw in points if ref == 0), None)
     best = None
@@ -74,7 +72,7 @@ def calculate(inputs, rref_x10, current_k_x1000=1000):
             continue
         offsets = [scale*ratio(ref/k)-raw for ref, raw in points]
         b = round(scale-zero if zero is not None else sum(offsets)/len(offsets))
-        if not -32768 <= b <= 32767 or any(not 0 <= raw+b <= 32767 or
+        if not -32768 <= b <= 32767 or any(not 0 <= raw+b <= 65534 or
                 not ratio(-200) <= (raw+b)/scale <= ratio(850) for _, raw in points):
             continue
         error = sum((offset-b)**2 for offset in offsets)

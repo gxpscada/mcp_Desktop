@@ -58,15 +58,21 @@ class GuiTests(unittest.TestCase):
         p.redraw()
         self.assertTrue(p.canvas.find_all())
 
-    def test_resume_preserves_history_time_and_marks_gap(self):
+    def test_resume_preserves_history_without_pause_or_gap(self):
         p = self.app.plot
         p.add(100, {'T0_C': 20})
+        p.add(100.25, {'T0_C': 20.5})
         p.resume()
         p.add(110, {'T0_C': 21})
         self.assertEqual(p.origin, 100)
-        self.assertEqual(list(p.points), [(0, [20]), (10, [None]), (10, [21])])
+        self.assertEqual(list(p.points), [(0, [20]), (.25, [20.5]), (.5, [21])])
+        p.add(110.25, {'T0_C': 21.5})
+        self.assertEqual(p.points[-1], (.75, [21.5]))
+        p.point_limit.set('10')
+        p.apply_limit()
+        self.assertEqual(len(p.points), 4)
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(p.export_csv(Path(folder)/'resumed.csv'), 2)
+            self.assertEqual(p.export_csv(Path(folder)/'resumed.csv'), 4)
         p.clear()
         p.add(200, {'T0_C': 22})
         self.assertEqual(list(p.points), [(0, [22])])
@@ -88,6 +94,27 @@ class GuiTests(unittest.TestCase):
         p.point_limit.set('wrong')
         with self.assertRaises(ValueError): p.apply_limit()
         self.assertEqual(p.points.maxlen, 50)
+
+    def test_scroll_history_keeps_receiving_and_returns_to_live(self):
+        p = self.app.plot
+        for i in range(100): p.add(i, {'ADC0': i})
+        p.point_limit.set('10'); p.apply_limit()
+        p.scroll_history('moveto', '0')
+        self.assertEqual(p.points[0], (0, [0]))
+        self.assertEqual(p.view_start, 0)
+        p.add(100, {'ADC0': 100})
+        self.assertEqual(p.points[-1], (9, [9]))
+        self.assertEqual(len(p.history_offsets), 101)
+        p.scroll_history('scroll', '1', 'pages')
+        self.assertEqual(p.points[0], (9, [9]))
+        p.show_latest()
+        self.assertIsNone(p.view_start)
+        self.assertEqual(p.points[-1], (100, [100]))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(p.export_csv(Path(folder)/'all.csv'), 101)
+        p.clear()
+        self.assertEqual(len(p.history_offsets), 0)
+
 
     def test_y_grid_uses_exact_decimal_lattice_and_bounded_items(self):
         from plot import y_ticks
@@ -218,7 +245,7 @@ class GuiTests(unittest.TestCase):
         a.channels[i]['rref_x10'].set('43000')
         a.calibration_inputs[i]['r0'].set('1000')
         for key, ref in [('zero', 0), ('fixed', 29.76)]:
-            a.calibration_inputs[i]['adc_'+key].set(str(32768*1000/4300*ratio(ref/1.05)+20))
+            a.calibration_inputs[i]['adc_'+key].set(str(65536*1000/4300*ratio(ref/1.05)+20))
         with patch.object(a, 'run_job', side_effect=AssertionError('Must not send configuration')):
             a.calculate_channel(i)
         self.assertEqual(a.channels[i]['b'].get(), '-20')

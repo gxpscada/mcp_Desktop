@@ -6,8 +6,8 @@ class CalibrationTests(unittest.TestCase):
     def data(self, mode='adc', r0=1000, rref=4300, b=-20, k=1.05):
         inputs = dict(r0=str(r0), reference='50')
         for key, ref in [('zero', 0), ('fixed', 29.76), ('custom', 50)]:
-            raw = 32768*r0/rref*ratio(ref/k)-b
-            value = raw if mode == 'adc' else temperature(raw*rref/(32768*r0))
+            raw = 65536*r0/rref*ratio(ref/k)-b
+            value = raw if mode == 'adc' else temperature(raw*rref/(65536*r0))
             inputs[mode+'_'+key] = str(value)
         return inputs
 
@@ -17,14 +17,11 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual((result['b'], result['k_x1000']), (-20, 1050))
             self.assertLess(result['max_error'], 1e-7)
 
-    def test_q1_matches_normal_adc_and_does_not_scale_temperature(self):
-        normal = self.data()
-        q1 = dict(normal, adc_q1=True)
-        for name in ('adc_zero', 'adc_fixed', 'adc_custom'):
-            q1[name] = str(float(q1[name])*2)
-        self.assertEqual(calculate(normal, 43000), calculate(q1, 43000))
-        temperatures = self.data(mode='temp')
-        self.assertEqual(calculate(temperatures, 43000), calculate(dict(temperatures, adc_q1=True), 43000))
+    def test_q1_odd_offset_is_retained(self):
+        data = self.data(b=-21)
+        result = calculate(data, 43000)
+        self.assertEqual(result['b'], -21)
+        self.assertLess(result['max_error'], 1e-7)
 
     def test_temperature_two_points_without_zero(self):
         data = self.data(mode='temp', b=12, k=.97)

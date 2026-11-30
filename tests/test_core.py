@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
             row.pop('k_x1000')
             row['k_x100'] = 105
         validate_session(old)
-        self.assertEqual(old['schema_version'], 2)
+        self.assertEqual(old['schema_version'], 3)
         self.assertEqual(old['channels'][0]['k_x1000'], 1050)
         self.assertNotIn('k_x100', old['channels'][0])
         validate_session(old)  # Loading a migrated session must not scale twice.
@@ -43,12 +43,26 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             log = ExchangeLog(folder, DEFAULT_SESSION, DEFAULT_APP)
             for body in ('01040203E8', '0104020064', '018402'):
-                t = Transport(Port(response(bytes.fromhex(body))), .01, log)
+                t = Transport(Port(response(bytes.fromhex(body))), .5, log)
                 if body == '01040203E8':
+                    t.port.reply += ascii_encode(response(bytes.fromhex('0104020002')))
                     t.verify_gain_scale(1)
                 else:
                     with self.assertRaisesRegex(RuntimeError, '1000'):
                         t.verify_gain_scale(1)
+
+    def test_offset_q1_migrates_once_and_converts_old_calibration_points(self):
+        old = copy.deepcopy(DEFAULT_SESSION)
+        old['schema_version'] = 2
+        old['channels'][0]['b'] = -21
+        old['calibration_points'] = [dict(adc_zero='7620.5', adc_q1=False),
+                                     dict(adc_zero='15241', adc_q1=True)]
+        validate_session(old)
+        self.assertEqual(old['channels'][0]['b'], -42)
+        self.assertEqual(float(old['calibration_points'][0]['adc_zero']), 15241)
+        self.assertEqual(old['calibration_points'][1]['adc_zero'], '15241')
+        validate_session(old)
+        self.assertEqual(old['channels'][0]['b'], -42)
 
     def test_known_crc(self):
         self.assertEqual(frame(1, 3, 0, 10).hex(), '01030000000ac5cd')

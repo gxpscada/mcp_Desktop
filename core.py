@@ -84,7 +84,7 @@ def parse_frame(text):
 
 DEFAULT_APP = dict(protocol="modbus-ascii", schema_version=1, port='COM3', baudrate=921600, bytesize=8,
                    parity='N', stopbits=1, timeout=2.0, address=1)
-DEFAULT_SESSION = dict(schema_version=2, profile='pt100-v2', channel_count=3,
+DEFAULT_SESSION = dict(schema_version=3, profile='pt100-v2', channel_count=3,
     filters=dict(median_enabled=True, median_window=3, average_enabled=True, average_window=4),
     calibration_enabled=True,
     channels=[dict(rref_x10=43000, b=0, k_x1000=1000) for _ in range(8)], metadata={})
@@ -130,10 +130,28 @@ def validate_session(s):
         validate_session(migrated)
         s.clear()
         s.update(migrated)
+    if s.get('schema_version') == 2 and s.get('profile') == 'pt100-v2':
+        migrated = copy.deepcopy(s)
+        for channel in migrated['channels']:
+            old = channel['b']
+            if type(old) is not int or not -16384 <= old <= 16383:
+                raise ValueError('Старый b не помещается в диапазон Q1 после преобразования')
+            channel['b'] = old*2
+        for point in migrated.get('calibration_points', []):
+            if not point.get('adc_q1', False):
+                for suffix in ('zero', 'fixed', 'custom'):
+                    key = 'adc_'+suffix
+                    if str(point.get(key, '')).strip():
+                        point[key] = str(float(str(point[key]).replace(',', '.'))*2)
+            point.pop('adc_q1', None)
+        migrated['schema_version'] = 3
+        validate_session(migrated)
+        s.clear()
+        s.update(migrated)
     def integer(value, low, high):
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f'Ожидается целое число {low}…{high}, получено {value!r}')
-    if s['schema_version'] != 2 or s['profile'] != 'pt100-v2':
+    if s['schema_version'] != 3 or s['profile'] != 'pt100-v2':
         raise ValueError('Неизвестная версия или профиль сеанса')
     integer(s['channel_count'], 1, 8)
     mask = s.get('channel_mask', (1 << s['channel_count']) - 1)
@@ -311,6 +329,12 @@ class Transport:
             raise RuntimeError('Прошивка не поддерживает k ×1000. Обновите STM32 перед работой с новой GUI.') from exc
         if scale != 1000:
             raise RuntimeError(f'Несовместимый масштаб k: {scale}. GUI требует k ×1000; обновите прошивку.')
+        try:
+            offset_scale = self.transact(frame(address, 4, 0x38, 1))['0038']
+        except RuntimeError as exc:
+            raise RuntimeError('Нужна прошивка с поправкой b в единицах Q1. Обновите STM32.') from exc
+        if offset_scale != 2:
+            raise RuntimeError('Несовместимый масштаб b: GUI требует Q1. Обновите STM32.')
 
     def transact(self, request, send_request=True, stop=None, ignore_functions=()):
         self.last_ascii = ''
