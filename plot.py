@@ -55,7 +55,7 @@ class TemperaturePlot(ttk.Frame):
         self.group_choice.bind('<<ComboboxSelected>>', lambda _: self.redraw())
         ttk.Label(bar, text='Отсчётов на экране:').pack(side='left', padx=(12, 4))
         self.point_limit = tk.StringVar(value='2000')
-        limit_entry = ttk.Spinbox(bar, from_=10, to=10000, increment=100,
+        limit_entry = ttk.Spinbox(bar, from_=10, to=200000, increment=100,
                                  textvariable=self.point_limit, width=7)
         limit_entry.pack(side='left')
         limit_entry.bind('<Return>', lambda _: self.apply_limit_dialog())
@@ -137,9 +137,9 @@ class TemperaturePlot(ttk.Frame):
         try:
             limit = int(self.point_limit.get().strip())
         except ValueError:
-            raise ValueError('Введите целое число от 10 до 10000') from None
-        if not 10 <= limit <= 10000:
-            raise ValueError('Количество отсчётов: от 10 до 10000')
+            raise ValueError('Введите целое число от 10 до 200000') from None
+        if not 10 <= limit <= 200000:
+            raise ValueError('Количество отсчётов: от 10 до 200000')
         if limit == self.points.maxlen:
             return
         start = max(0, len(self.history_offsets)-limit) if self.view_start is None else self.view_start
