@@ -52,7 +52,7 @@ class TemperaturePlot(ttk.Frame):
         self.group_choice.bind('<<ComboboxSelected>>', lambda _: self.redraw())
         ttk.Label(bar, text='Отсчётов на экране:').pack(side='left', padx=(12, 4))
         self.point_limit = tk.StringVar(value='2000')
-        limit_entry = ttk.Spinbox(bar, from_=10, to=10000, increment=100,
+        limit_entry = ttk.Spinbox(bar, from_=10, to=200000, increment=100,
                                  textvariable=self.point_limit, width=7)
         limit_entry.pack(side='left')
         limit_entry.bind('<Return>', lambda _: self.apply_limit_dialog())
