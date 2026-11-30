@@ -58,15 +58,21 @@ class GuiTests(unittest.TestCase):
         p.redraw()
         self.assertTrue(p.canvas.find_all())
 
-    def test_resume_preserves_history_time_and_marks_gap(self):
+    def test_resume_preserves_history_without_pause_or_gap(self):
         p = self.app.plot
         p.add(100, {'T0_C': 20})
+        p.add(100.25, {'T0_C': 20.5})
         p.resume()
         p.add(110, {'T0_C': 21})
         self.assertEqual(p.origin, 100)
-        self.assertEqual(list(p.points), [(0, [20]), (10, [None]), (10, [21])])
+        self.assertEqual(list(p.points), [(0, [20]), (.25, [20.5]), (.5, [21])])
+        p.add(110.25, {'T0_C': 21.5})
+        self.assertEqual(p.points[-1], (.75, [21.5]))
+        p.point_limit.set('10')
+        p.apply_limit()
+        self.assertEqual(len(p.points), 4)
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(p.export_csv(Path(folder)/'resumed.csv'), 2)
+            self.assertEqual(p.export_csv(Path(folder)/'resumed.csv'), 4)
         p.clear()
         p.add(200, {'T0_C': 22})
         self.assertEqual(list(p.points), [(0, [22])])

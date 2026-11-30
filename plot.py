@@ -35,6 +35,9 @@ class TemperaturePlot(ttk.Frame):
         self.bind('<Destroy>', self._close_history, add='+')
         self.origin = None
         self.pending_break = False
+        self.time_offset = 0.0
+        self.last_timestamp = None
+        self.sample_interval = 0.1
         self.dirty = True
         self.selected = []
         self.names = []
@@ -56,7 +59,7 @@ class TemperaturePlot(ttk.Frame):
         ttk.Button(bar, text='Применить', command=self.apply_limit_dialog).pack(side='left', padx=4)
         ttk.Button(bar, text='Очистить', command=self.clear).pack(side='right')
         ttk.Button(bar, text='Экспорт CSV', command=self.export_dialog).pack(side='right')
-        ttk.Label(self, text='Время приёма на ПК, с • пропуски — разрывы • CSV содержит всю историю').pack(anchor='w')
+        ttk.Label(self, text='Время, с, без пауз между запусками • ошибки — разрывы • CSV содержит всю историю').pack(anchor='w')
         self.canvas = tk.Canvas(self, background='white', highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
         self.canvas.bind('<Configure>', lambda _: self.redraw())
@@ -67,6 +70,9 @@ class TemperaturePlot(ttk.Frame):
         self.history.truncate()
         self.origin = None
         self.pending_break = False
+        self.time_offset = 0.0
+        self.last_timestamp = None
+        self.sample_interval = 0.1
         self.names.clear()
         self.selected.clear()
         for child in self.series_bar.winfo_children(): child.destroy()
@@ -97,8 +103,6 @@ class TemperaturePlot(ttk.Frame):
             for line in self.history:
                 record = json.loads(line)
                 timestamp, values = record[:2]
-                if len(record) > 2 and record[2]:
-                    tail.append((timestamp, [None]*len(self.names)))
                 tail.append((timestamp, [values.get(name) for name in self.names]))
         finally:
             self.history.seek(0, 2)
@@ -144,7 +148,7 @@ class TemperaturePlot(ttk.Frame):
             return
         try:
             count = self.export_csv(path)
-            messagebox.showinfo('Экспорт CSV', f'Сохранено строк: {count}\nВремя — секунды от первой точки.\n{path}', parent=self)
+            messagebox.showinfo('Экспорт CSV', f'Сохранено строк: {count}\nВремя — секунды от первой точки без пауз между запусками.\n{path}', parent=self)
         except (OSError, ValueError) as exc:
             messagebox.showerror('Экспорт CSV', str(exc), parent=self)
 
@@ -177,12 +181,17 @@ class TemperaturePlot(ttk.Frame):
         for name in self.names:
             value = values.get(name)
             row.append(value if isinstance(value, (int, float)) and math.isfinite(value) else None)
-        gap = self.pending_break
-        if self.pending_break:
-            self.points.append((timestamp-self.origin, [None]*len(self.names)))
-            self.pending_break = False
-        self.points.append((timestamp-self.origin, row))
-        self.history.write(json.dumps([timestamp-self.origin, dict(zip(self.names, row)), gap],
+        if self.last_timestamp is not None:
+            if self.pending_break:
+                # Возобновление — следующий отсчёт с прежним шагом, без времени паузы.
+                self.time_offset += timestamp-self.last_timestamp-self.sample_interval
+            elif timestamp > self.last_timestamp:
+                self.sample_interval = timestamp-self.last_timestamp
+        self.pending_break = False
+        self.last_timestamp = timestamp
+        elapsed = timestamp-self.origin-self.time_offset
+        self.points.append((elapsed, row))
+        self.history.write(json.dumps([elapsed, dict(zip(self.names, row))],
                                       ensure_ascii=False, allow_nan=False)+'\n')
         self.dirty = True
 
