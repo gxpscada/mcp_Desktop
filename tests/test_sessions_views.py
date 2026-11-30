@@ -10,7 +10,7 @@ from presentation import validate_view, response_lines, series_values
 
 class SessionViewTests(unittest.TestCase):
     def test_device_snapshot_signed_offset_mask_and_flags(self):
-        words = [3]+[4300]*8+[65531]+[0]*7+[100]*8+[8, 5]
+        words = [3]+[4300]*8+[65531]+[0]*7+[1000]*8+[8, 5]
         calls = []
         def transact(q):
             calls.append(q)

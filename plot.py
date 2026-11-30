@@ -8,6 +8,22 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 
+def y_ticks(ymin, ymax, pixels):
+    # Целые индексы сетки исключают накопление ошибки при прибавлении 0.02.
+    label_step = max(1, math.ceil((ymax-ymin)*10/max(1, pixels//35)))
+    first = math.ceil(ymin*10/label_step)
+    last = math.floor(ymax*10/label_step)
+    major = [i*label_step/10 for i in range(first, last+1)]
+    lo, hi = math.ceil(ymin*50), math.floor(ymax*50)
+    if hi-lo <= pixels:
+        indices = range(lo, hi+1)
+    else:
+        # На широком диапазоне несколько линий попадают в один пиксель.
+        indices = sorted({round(lo+(hi-lo)*i/max(1, pixels)) for i in range(pixels+1)})
+    minor = [i/50 for i in indices if i % (5*label_step)]
+    return major, minor
+
+
 class TemperaturePlot(ttk.Frame):
     colors = ('#1976d2', '#d84315', '#388e3c', '#8e24aa', '#00838f', '#ad1457', '#6d4c41', '#455a64')
 
@@ -18,6 +34,7 @@ class TemperaturePlot(ttk.Frame):
         self.history = tempfile.TemporaryFile(mode='w+t', encoding='utf-8')
         self.bind('<Destroy>', self._close_history, add='+')
         self.origin = None
+        self.pending_break = False
         self.dirty = True
         self.selected = []
         self.names = []
@@ -30,9 +47,16 @@ class TemperaturePlot(ttk.Frame):
             values=('Все', 'Температура', 'АЦП', 'Сопротивление', 'Регистры / флаги'))
         self.group_choice.pack(side='left')
         self.group_choice.bind('<<ComboboxSelected>>', lambda _: self.redraw())
+        ttk.Label(bar, text='Отсчётов на экране:').pack(side='left', padx=(12, 4))
+        self.point_limit = tk.StringVar(value='2000')
+        limit_entry = ttk.Spinbox(bar, from_=10, to=10000, increment=100,
+                                 textvariable=self.point_limit, width=7)
+        limit_entry.pack(side='left')
+        limit_entry.bind('<Return>', lambda _: self.apply_limit_dialog())
+        ttk.Button(bar, text='Применить', command=self.apply_limit_dialog).pack(side='left', padx=4)
         ttk.Button(bar, text='Очистить', command=self.clear).pack(side='right')
         ttk.Button(bar, text='Экспорт CSV', command=self.export_dialog).pack(side='right')
-        ttk.Label(self, text='Значения • время приёма на ПК, с • последние 2000 ответов; пропуски — разрывы').pack(anchor='w')
+        ttk.Label(self, text='Время приёма на ПК, с • пропуски — разрывы • CSV содержит всю историю').pack(anchor='w')
         self.canvas = tk.Canvas(self, background='white', highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
         self.canvas.bind('<Configure>', lambda _: self.redraw())
@@ -42,9 +66,44 @@ class TemperaturePlot(ttk.Frame):
         self.history.seek(0)
         self.history.truncate()
         self.origin = None
+        self.pending_break = False
         self.names.clear()
         self.selected.clear()
         for child in self.series_bar.winfo_children(): child.destroy()
+        self.redraw()
+
+    def resume(self):
+        self.pending_break = bool(self.points)
+
+    def apply_limit_dialog(self):
+        try:
+            self.apply_limit()
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Отсчёты на графике', str(exc), parent=self)
+
+    def apply_limit(self):
+        try:
+            limit = int(self.point_limit.get().strip())
+        except ValueError:
+            raise ValueError('Введите целое число от 10 до 10000') from None
+        if not 10 <= limit <= 10000:
+            raise ValueError('Количество отсчётов: от 10 до 10000')
+        if limit == self.points.maxlen:
+            return
+        # Восстанавливаем и старые точки при увеличении окна, не изменяя CSV-историю.
+        tail = deque(maxlen=limit)
+        self.history.seek(0)
+        try:
+            for line in self.history:
+                record = json.loads(line)
+                timestamp, values = record[:2]
+                if len(record) > 2 and record[2]:
+                    tail.append((timestamp, [None]*len(self.names)))
+                tail.append((timestamp, [values.get(name) for name in self.names]))
+        finally:
+            self.history.seek(0, 2)
+        self.points = tail
+        self.point_limit.set(str(limit))
         self.redraw()
 
     def _close_history(self, event):
@@ -66,7 +125,7 @@ class TemperaturePlot(ttk.Frame):
                 writer = csv.writer(output)
                 writer.writerow(['time_s', *names])
                 for line in self.history:
-                    timestamp, values = json.loads(line)
+                    timestamp, values = json.loads(line)[:2]
                     writer.writerow([format(timestamp, '.9f'),
                                      *[int(values[name]) if isinstance(values.get(name), bool)
                                        else values.get(name) for name in names]])
@@ -118,8 +177,12 @@ class TemperaturePlot(ttk.Frame):
         for name in self.names:
             value = values.get(name)
             row.append(value if isinstance(value, (int, float)) and math.isfinite(value) else None)
+        gap = self.pending_break
+        if self.pending_break:
+            self.points.append((timestamp-self.origin, [None]*len(self.names)))
+            self.pending_break = False
         self.points.append((timestamp-self.origin, row))
-        self.history.write(json.dumps([timestamp-self.origin, dict(zip(self.names, row))],
+        self.history.write(json.dumps([timestamp-self.origin, dict(zip(self.names, row)), gap],
                                       ensure_ascii=False, allow_nan=False)+'\n')
         self.dirty = True
 
@@ -140,16 +203,15 @@ class TemperaturePlot(ttk.Frame):
         xmin, xmax = self.points[0][0], max(self.points[-1][0], self.points[0][0]+1)
         def xy(t, v):
             return left+(t-xmin)/(xmax-xmin)*(right-left), bottom-(v-ymin)/(ymax-ymin)*(bottom-top)
-        for interval in range(5):
-            for subdivision in range(1, 6):
-                v = ymin+(ymax-ymin)*(interval+subdivision/6)/5
-                y = xy(xmin, v)[1]
-                c.create_line(left, y, right, y, fill='#f0f1f3', tags='minor_grid')
-        for n in range(6):
-            v = ymin+(ymax-ymin)*n/5
+        major, minor = y_ticks(ymin, ymax, int(bottom-top))
+        for v in minor:
             y = xy(xmin, v)[1]
-            c.create_line(left, y, right, y, fill='#e5e7eb')
-            c.create_text(left-7, y, text=f'{v:.2f}', anchor='e')
+            c.create_line(left, y, right, y, fill='#f0f1f3', tags='minor_grid')
+        for v in major:
+            y = xy(xmin, v)[1]
+            c.create_line(left, y, right, y, fill='#d5d8dd', tags='major_grid')
+            c.create_text(left-7, y, text=f'{v:.1f}', anchor='e', tags='y_label')
+        for n in range(6):
             t = xmin+(xmax-xmin)*n/5
             x = xy(t, ymin)[0]
             c.create_text(x, bottom+15, text=f'{t:.1f}')

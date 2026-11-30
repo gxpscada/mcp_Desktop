@@ -84,10 +84,10 @@ def parse_frame(text):
 
 DEFAULT_APP = dict(protocol="modbus-ascii", schema_version=1, port='COM3', baudrate=921600, bytesize=8,
                    parity='N', stopbits=1, timeout=2.0, address=1)
-DEFAULT_SESSION = dict(schema_version=1, profile='pt100-v2', channel_count=3,
+DEFAULT_SESSION = dict(schema_version=2, profile='pt100-v2', channel_count=3,
     filters=dict(median_enabled=True, median_window=3, average_enabled=True, average_window=4),
     calibration_enabled=True,
-    channels=[dict(rref_x10=43000, b=0, k_x100=100) for _ in range(8)], metadata={})
+    channels=[dict(rref_x10=43000, b=0, k_x1000=1000) for _ in range(8)], metadata={})
 DEFAULT_REQUESTS = [
     dict(title='Все T + RTC + ADC', function=4, start=0x15, count=19),
     dict(title='Температуры T0–T7', function=4, start=0x15, count=8),
@@ -119,10 +119,21 @@ def save_json(path, data):
 
 
 def validate_session(s):
+    if s.get('schema_version') == 1 and s.get('profile') == 'pt100-v2':
+        migrated = copy.deepcopy(s)
+        for channel in migrated['channels']:
+            old = channel.pop('k_x100')
+            if type(old) is not int or not 1 <= old <= 6553:
+                raise ValueError('Старый k ×100 нельзя перенести в диапазон k ×1000 (1…65535)')
+            channel['k_x1000'] = old*10
+        migrated['schema_version'] = 2
+        validate_session(migrated)
+        s.clear()
+        s.update(migrated)
     def integer(value, low, high):
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f'Ожидается целое число {low}…{high}, получено {value!r}')
-    if s['schema_version'] != 1 or s['profile'] != 'pt100-v2':
+    if s['schema_version'] != 2 or s['profile'] != 'pt100-v2':
         raise ValueError('Неизвестная версия или профиль сеанса')
     integer(s['channel_count'], 1, 8)
     mask = s.get('channel_mask', (1 << s['channel_count']) - 1)
@@ -134,7 +145,7 @@ def validate_session(s):
     for c in s['channels']:
         integer(c['rref_x10'], 1, 65535)
         integer(c['b'], -32768, 32767)
-        integer(c['k_x100'], 1, 65535)
+        integer(c['k_x1000'], 1, 65535)
     f = s['filters']
     integer(f['median_window'], 3, 7)
     integer(f['average_window'], 2, 16)
@@ -153,7 +164,7 @@ def configuration_frames(s, address):
     validate_session(s)
     channels = s['channels']
     regs = [s['channel_count']] + [c['rref_x10'] for c in channels]
-    regs += [c['b'] & 65535 for c in channels] + [c['k_x100'] for c in channels]
+    regs += [c['b'] & 65535 for c in channels] + [c['k_x1000'] for c in channels]
     regs += [s['filters']['average_window'], s['filters']['median_window']]
     result = [frame(address, 5, 0, 0), frame(address, 16, 0, regs)]
     result.append(frame(address, 6, 0x1d, s.get('channel_mask', (1 << s['channel_count']) - 1)))
@@ -228,7 +239,7 @@ def read_device_session(transport, address):
                               median_window=words[26], average_window=words[25])
     session['channels'] = [dict(rref_x10=words[1+i],
         b=words[9+i] if words[9+i] < 32768 else words[9+i]-65536,
-        k_x100=words[17+i]) for i in range(8)]
+        k_x1000=words[17+i]) for i in range(8)]
     session['configuration_status'] = 'read_from_device'
     return validate_session(session)
 
@@ -292,6 +303,14 @@ class Transport:
         self.last_space = ''
         self.presentation_spec = {}
         self.on_sent = None
+
+    def verify_gain_scale(self, address):
+        try:
+            scale = self.transact(frame(address, 4, 0x37, 1))['0037']
+        except RuntimeError as exc:
+            raise RuntimeError('Прошивка не поддерживает k ×1000. Обновите STM32 перед работой с новой GUI.') from exc
+        if scale != 1000:
+            raise RuntimeError(f'Несовместимый масштаб k: {scale}. GUI требует k ×1000; обновите прошивку.')
 
     def transact(self, request, send_request=True, stop=None, ignore_functions=()):
         self.last_ascii = ''

@@ -58,6 +58,48 @@ class GuiTests(unittest.TestCase):
         p.redraw()
         self.assertTrue(p.canvas.find_all())
 
+    def test_resume_preserves_history_time_and_marks_gap(self):
+        p = self.app.plot
+        p.add(100, {'T0_C': 20})
+        p.resume()
+        p.add(110, {'T0_C': 21})
+        self.assertEqual(p.origin, 100)
+        self.assertEqual(list(p.points), [(0, [20]), (10, [None]), (10, [21])])
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(p.export_csv(Path(folder)/'resumed.csv'), 2)
+        p.clear()
+        p.add(200, {'T0_C': 22})
+        self.assertEqual(list(p.points), [(0, [22])])
+
+    def test_edit_plot_limit_restores_older_points_and_keeps_csv(self):
+        p = self.app.plot
+        for i in range(100): p.add(i, {'ADC0': i})
+        p.point_limit.set('10')
+        p.apply_limit()
+        self.assertEqual(len(p.points), 10)
+        self.assertEqual(p.points[0], (90, [90]))
+        p.point_limit.set('50')
+        p.apply_limit()
+        self.assertEqual(len(p.points), 50)
+        self.assertEqual(p.points[0], (50, [50]))
+        p.add(100, {'ADC0': 100})
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(p.export_csv(Path(folder)/'full.csv'), 101)
+        p.point_limit.set('wrong')
+        with self.assertRaises(ValueError): p.apply_limit()
+        self.assertEqual(p.points.maxlen, 50)
+
+    def test_y_grid_uses_exact_decimal_lattice_and_bounded_items(self):
+        from plot import y_ticks
+        major, minor = y_ticks(-.1, .2, 500)
+        self.assertEqual(major, [-.1, 0, .1, .2])
+        self.assertEqual([v for v in minor if 0 < v < .1], [.02, .04, .06, .08])
+        for low, high in [(26.53, 26.98), (-1000, 65000)]:
+            major, minor = y_ticks(low, high, 500)
+            self.assertTrue(all(abs(v*10-round(v*10)) < 1e-7 for v in major))
+            self.assertTrue(all(abs(v*50-round(v*50)) < 1e-7 for v in minor))
+            self.assertLessEqual(len(minor), 501)
+
     def test_idle_does_not_reconfigure_controls_and_transitions_still_work(self):
         a = self.app
         a.update_controls()
@@ -180,7 +222,7 @@ class GuiTests(unittest.TestCase):
         with patch.object(a, 'run_job', side_effect=AssertionError('Must not send configuration')):
             a.calculate_channel(i)
         self.assertEqual(a.channels[i]['b'].get(), '-20')
-        self.assertEqual(a.channels[i]['k_x100'].get(), '105')
+        self.assertEqual(a.channels[i]['k_x1000'].get(), '1050')
         for channel in range(8):
             if channel != i:
                 self.assertEqual({key: var.get() for key, var in a.channels[channel].items()}, original[channel])
@@ -190,6 +232,10 @@ class GuiTests(unittest.TestCase):
         a.show_session(saved)
         self.assertEqual(a.calibration_inputs[i]['adc_zero'].get(), saved['calibration_points'][i]['adc_zero'])
         a.calibration_inputs[i]['adc_fixed'].set('')
+        a.calculate_channel(i)
+        self.assertEqual(a.channels[i]['k_x1000'].get(), '1050')
+        self.assertIn('только b', a.calculation_status.get())
+        a.calibration_inputs[i]['adc_zero'].set('')
         with self.assertRaises(ValueError):
             a.calculate_channel(i)
         self.assertEqual(a.channels[i]['b'].get(), '-20')

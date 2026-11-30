@@ -24,6 +24,32 @@ def response(data):
 
 
 class Tests(unittest.TestCase):
+    def test_gain_scale_and_legacy_session_migration(self):
+        old = copy.deepcopy(DEFAULT_SESSION)
+        old['schema_version'] = 1
+        for row in old['channels']:
+            row.pop('k_x1000')
+            row['k_x100'] = 105
+        validate_session(old)
+        self.assertEqual(old['schema_version'], 2)
+        self.assertEqual(old['channels'][0]['k_x1000'], 1050)
+        self.assertNotIn('k_x100', old['channels'][0])
+        validate_session(old)  # Loading a migrated session must not scale twice.
+        self.assertEqual(old['channels'][0]['k_x1000'], 1050)
+        packet = configuration_frames(old, 1)[1]
+        self.assertEqual(int.from_bytes(packet[7+17*2:9+17*2], 'big'), 1050)
+
+    def test_gain_scale_handshake_rejects_old_firmware(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = ExchangeLog(folder, DEFAULT_SESSION, DEFAULT_APP)
+            for body in ('01040203E8', '0104020064', '018402'):
+                t = Transport(Port(response(bytes.fromhex(body))), .01, log)
+                if body == '01040203E8':
+                    t.verify_gain_scale(1)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, '1000'):
+                        t.verify_gain_scale(1)
+
     def test_known_crc(self):
         self.assertEqual(frame(1, 3, 0, 10).hex(), '01030000000ac5cd')
 
